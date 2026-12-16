@@ -16,6 +16,7 @@ gate: a whole PNG, exactly 1024x1024 pixels, at most 1 MiB
 import os
 import struct
 import sys
+import zlib
 
 MAX_BYTES = 1_048_576
 WIDTH = 1024
@@ -51,6 +52,27 @@ def check_gate(data: bytes) -> tuple[int, int]:
     assert height == HEIGHT, f"height {height} != {HEIGHT}"
     # A whole PNG ends with the IEND chunk; refuse a truncated file.
     assert data.endswith(PNG_IEND), "PNG is truncated (no IEND)"
+    # Walk every chunk and verify its CRC, so a file that merely
+    # starts and ends like a PNG but is corrupt in the middle
+    # (bad IDAT, flipped bytes) fails here instead of at grading.
+    pos = len(PNG_SIGNATURE)
+    seen_idat = False
+    while pos + 8 <= len(data):
+        (length,) = struct.unpack(">I", data[pos : pos + 4])
+        ctype = data[pos + 4 : pos + 8]
+        end = pos + 8 + length
+        assert end + 4 <= len(data), f"chunk {ctype!r} overruns file"
+        (stored_crc,) = struct.unpack(">I", data[end : end + 4])
+        assert zlib.crc32(data[pos + 4 : end]) & 0xFFFFFFFF == stored_crc, (
+            f"CRC mismatch in chunk {ctype!r}"
+        )
+        if ctype == b"IDAT":
+            seen_idat = True
+        pos = end + 4
+        if ctype == b"IEND":
+            break
+    assert seen_idat, "PNG has no IDAT image data"
+    assert pos == len(data), "trailing bytes after IEND"
     return width, height
 
 
